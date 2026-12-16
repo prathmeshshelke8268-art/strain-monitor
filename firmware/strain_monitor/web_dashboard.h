@@ -298,11 +298,27 @@ canvas{width:100%;height:270px;display:block}
 const STATUS_URL = '/api/status';
 const DATA_URL = '/api/data';
 const TARE_URL = '/api/tare';
+const SUPABASE_URL = 'https://zngftbfgzalzkivbmcui.supabase.co';
+const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_rog9o8qTAZjZA9qIuN0RYw_7fj4NmtX';
 const POLL_MS = 500;
+const CLOUD_POLL_MS = 1000;
+const CLOUD_ONLINE_WINDOW_MS = 6000;
 const FETCH_TIMEOUT_MS = 2500;
 const STALE_AFTER_MS = 3000;
 const MAX_POINTS = 120;
 const WINDOW_MS = 60000;
+
+function detectCloudMode() {
+  const h = window.location.hostname || '';
+  const proto = window.location.protocol || '';
+  if (proto === 'file:') return false;
+  if (h === 'localhost' || h === '127.0.0.1' || h === '[::1]' || h.endsWith('.local')) return false;
+  if (/^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h)) return false;
+  return proto === 'https:' || h.includes('vercel.app') || h.length > 0;
+}
+
+const IS_CLOUD_MODE = detectCloudMode();
+const ACTIVE_POLL_MS = IS_CLOUD_MODE ? CLOUD_POLL_MS : POLL_MS;
 
 const $ = id => document.getElementById(id);
 
@@ -314,6 +330,7 @@ let controllerOnline = false;
 let sensorValid = false;
 let lastSuccess = 0;
 let lastValidSampleMs = 0;
+let lastCloudRowKey = '';
 let points = [];
 let currentModeBannerState = '';
 let pollInFlight = false;
@@ -571,22 +588,128 @@ async function pollLiveHardware(gen) {
   }
 }
 
+async function pollCloudHardware(gen) {
+  try {
+    const url = `${SUPABASE_URL}/rest/v1/strain_readings?select=*&order=created_at.desc&limit=1`;
+    const res = await fetchWithTimeout(url, {
+      cache: 'no-store',
+      headers: { apikey: SUPABASE_PUBLISHABLE_KEY }
+    });
+    if (gen !== pollGeneration || demoMode) return;
+    if (!res.ok) throw new Error('Supabase HTTP ' + res.status);
+
+    const rows = await res.json();
+    if (gen !== pollGeneration || demoMode) return;
+
+    if (!Array.isArray(rows) || rows.length === 0) {
+      setModeBanner('live-waiting', 'Cloud Mode (Supabase) — waiting for ESP8266 telemetry');
+      resetDisconnectedState('No readings in Supabase strain_readings yet');
+      $('rate').textContent = CLOUD_POLL_MS + ' ms (Cloud)';
+      $('i2c').textContent = '0x48 (Cloud)';
+      drawChart();
+      return;
+    }
+
+    const row = rows[0];
+    const createdMs = row.created_at ? Date.parse(row.created_at) : NaN;
+    const ageMs = Number.isFinite(createdMs) ? (Date.now() - createdMs) : Infinity;
+    const isRecent = ageMs <= CLOUD_ONLINE_WINDOW_MS;
+
+    lastSuccess = Date.now();
+    controllerOnline = isRecent;
+    const adcPresent = isRecent && Boolean(row.adc_present);
+    sensorValid = isRecent && row.sensor_valid === true && typeof row.strain_microstrain === 'number';
+
+    setTopStatus(controllerOnline ? 'online' : 'offline');
+    $('controller').textContent = controllerOnline ? 'Online (Cloud)' : 'Offline (Stale)';
+    $('controller').className = 'tile-value ' + (controllerOnline ? 'good' : 'bad');
+
+    $('adcStatus').textContent = adcPresent ? 'Online' : 'Offline';
+    $('adcStatus').className = 'tile-value ' + (adcPresent ? 'good' : 'bad');
+
+    $('wifi').textContent = controllerOnline ? ('Cloud Sync' + (row.ip_address ? ' (' + row.ip_address + ')' : '')) : 'Offline / Stale';
+    $('wifi').className = controllerOnline ? 'good' : 'bad';
+    $('i2c').textContent = '0x48 (Cloud)';
+    $('rate').textContent = CLOUD_POLL_MS + ' ms (Cloud)';
+    $('lastUpdate').textContent = Number.isFinite(createdMs) ? new Date(createdMs).toLocaleTimeString() : '--';
+    $('tareBtn').disabled = !(controllerOnline && sensorValid);
+
+    if (!isRecent) {
+      const staleSec = Number.isFinite(ageMs) ? Math.max(0, Math.round(ageMs / 1000)) : '?';
+      setModeBanner('live-waiting', `Cloud Mode (Supabase) — ESP8266 offline (last seen ${staleSec}s ago)`);
+      $('adc').textContent = '--';
+      $('voltage').textContent = '-- V';
+      $('sensorMsg').textContent = `Last cloud packet ${staleSec}s ago (> 6s timeout)`;
+      $('sensorMsg').className = 'bad';
+      $('graphStatus').textContent = points.length ? 'Cloud stream stale' : 'Waiting for data';
+      $('graphStatus').className = points.length ? 'waiting err' : 'waiting';
+      updateOverloadUI(0);
+      drawChart();
+      return;
+    }
+
+    if (!sensorValid) {
+      const reason = row.status_message || 'Sensor signal path not verified';
+      setModeBanner('live-waiting', 'Cloud Mode Connected — ' + reason);
+      $('adc').textContent = (row.raw_adc !== null && row.raw_adc !== undefined) ? row.raw_adc : '--';
+      $('voltage').textContent = (typeof row.voltage === 'number') ? row.voltage.toFixed(4) + ' V' : '-- V';
+      $('sensorMsg').textContent = reason;
+      $('sensorMsg').className = 'warn';
+      $('graphStatus').textContent = 'No valid sensor signal';
+      $('graphStatus').className = 'waiting warn';
+      updateGauge(0);
+      drawChart();
+      return;
+    }
+
+    lastValidSampleMs = Date.now();
+    setModeBanner('live-ok', 'Cloud Mode Connected — Live ESP8266 Supabase stream');
+    $('adc').textContent = (row.raw_adc !== null && row.raw_adc !== undefined) ? row.raw_adc : '--';
+    $('voltage').textContent = (typeof row.voltage === 'number') ? row.voltage.toFixed(4) + ' V' : '-- V';
+    $('sensorMsg').textContent = row.status_message || 'Live cloud signal verified';
+    $('sensorMsg').className = 'good';
+    $('graphStatus').textContent = 'Receiving cloud data';
+    $('graphStatus').className = 'waiting ok';
+
+    const rowKey = String(row.id ?? row.created_at ?? '');
+    if (rowKey !== lastCloudRowKey) {
+      lastCloudRowKey = rowKey;
+      recordSample({
+        timestamp: createdMs,
+        valid: true,
+        rawAdc: row.raw_adc,
+        voltage: row.voltage,
+        strainMicrostrain: row.strain_microstrain
+      }, false);
+    }
+    updateGauge(row.strain_microstrain);
+    drawChart();
+  } catch (err) {
+    if (gen !== pollGeneration || demoMode) return;
+    setModeBanner('live-waiting', 'Cloud Mode (Supabase) — connection error');
+    resetDisconnectedState('Supabase error: ' + err.message);
+    drawChart();
+  }
+}
+
 async function pollDemoMode(gen) {
   setModeBanner('demo', '⚠ DEMO MODE ACTIVE — SIMULATED DATA (NOT LIVE HARDWARE)');
   let d = null;
   let viaServer = false;
-  try {
-    const res = await fetchWithTimeout(`${DATA_URL}?demo=1&scenario=${encodeURIComponent(demoScenario)}`, { cache: 'no-store' });
-    if (gen !== pollGeneration || !demoMode) return;
-    if (res.ok) {
-      const json = await res.json();
-      if (json && typeof json.strainMicrostrain === 'number') {
-        d = json;
-        viaServer = true;
+  if (!IS_CLOUD_MODE) {
+    try {
+      const res = await fetchWithTimeout(`${DATA_URL}?demo=1&scenario=${encodeURIComponent(demoScenario)}`, { cache: 'no-store' });
+      if (gen !== pollGeneration || !demoMode) return;
+      if (res.ok) {
+        const json = await res.json();
+        if (json && typeof json.strainMicrostrain === 'number') {
+          d = json;
+          viaServer = true;
+        }
       }
+    } catch (_) {
+      // Fallback to in-browser simulation if opened via file:// or server is stopped
     }
-  } catch (_) {
-    // Fallback to in-browser simulation if opened via file:// or server is stopped
   }
   if (gen !== pollGeneration || !demoMode) return;
   if (!d) d = generateLocalDemoSample();
@@ -604,7 +727,7 @@ async function pollDemoMode(gen) {
   $('wifi').textContent = viaServer ? 'Local Dev Server (Mock)' : 'Browser Simulator';
   $('wifi').className = 'warn';
   $('i2c').textContent = '0x48 (Simulated)';
-  $('rate').textContent = POLL_MS + ' ms';
+  $('rate').textContent = ACTIVE_POLL_MS + ' ms';
   $('adc').textContent = d.rawAdc;
   $('voltage').textContent = Number(d.voltage).toFixed(4) + ' V';
   $('lastUpdate').textContent = new Date(normalizeTimestampMs(d.timestamp)).toLocaleTimeString();
@@ -625,6 +748,8 @@ async function pollTick(force = false) {
   try {
     if (demoMode) {
       await pollDemoMode(gen);
+    } else if (IS_CLOUD_MODE) {
+      await pollCloudHardware(gen);
     } else {
       await pollLiveHardware(gen);
     }
@@ -647,14 +772,16 @@ async function performTare() {
   try {
     if (demoMode) {
       let ack = false;
-      try {
-        const res = await fetchWithTimeout(`${TARE_URL}?demo=1`, { method: 'POST' });
-        if (res.ok) {
-          const json = await res.json();
-          if (json && json.ok) ack = true;
+      if (!IS_CLOUD_MODE) {
+        try {
+          const res = await fetchWithTimeout(`${TARE_URL}?demo=1`, { method: 'POST' });
+          if (res.ok) {
+            const json = await res.json();
+            if (json && json.ok) ack = true;
+          }
+        } catch (_) {
+          // Local browser simulator fallback
         }
-      } catch (_) {
-        // Local browser simulator fallback
       }
       if (!ack) {
         const lastRaw = points.length ? points[points.length - 1].v : 0;
@@ -663,6 +790,23 @@ async function performTare() {
       await pollDemoMode(pollGeneration);
       $('tareBtn').textContent = '✓  ZERO SET';
       setActionNote('Demo tare acknowledged (simulated offset zeroed).', 'ok');
+      setTimeout(() => { $('tareBtn').textContent = '⟳  ZERO / TARE'; }, 1300);
+      return;
+    }
+
+    if (IS_CLOUD_MODE) {
+      const res = await fetchWithTimeout(`${SUPABASE_URL}/rest/v1/device_control?id=eq.1`, {
+        method: 'PATCH',
+        headers: {
+          apikey: SUPABASE_PUBLISHABLE_KEY,
+          'Content-Type': 'application/json',
+          Prefer: 'return=minimal'
+        },
+        body: JSON.stringify({ tare_requested: true })
+      });
+      if (!res.ok) throw new Error('Supabase HTTP ' + res.status);
+      $('tareBtn').textContent = '✓  TARE QUEUED';
+      setActionNote('Cloud tare request sent to Supabase (waiting for ESP8266 sync).', 'ok');
       setTimeout(() => { $('tareBtn').textContent = '⟳  ZERO / TARE'; }, 1300);
       return;
     }
@@ -807,11 +951,17 @@ $('demoToggle').addEventListener('change', e => {
   demoTareOffset = 0;
   demoTick = 0;
   lastValidSampleMs = 0;
+  lastCloudRowKey = '';
   setActionNote(demoMode ? 'Demo Mode enabled (simulated data — not live hardware).' : 'Returned to Live Hardware Mode.');
   if (demoMode) {
     setModeBanner('demo', '⚠ DEMO MODE ACTIVE — SIMULATED DATA (NOT LIVE HARDWARE)');
   } else {
-    setModeBanner('live-waiting', 'Live Hardware Mode — waiting for ESP8266 controller at /api/status');
+    setModeBanner(
+      'live-waiting',
+      IS_CLOUD_MODE
+        ? 'Cloud Mode (Supabase) — connecting to strain_readings'
+        : 'Live Hardware Mode — waiting for ESP8266 controller at /api/status'
+    );
     updateGauge(0);
   }
   drawChart();
@@ -829,9 +979,14 @@ $('tareBtn').addEventListener('click', performTare);
 $('refreshBtn').addEventListener('click', () => pollTick(true));
 $('saveBtn').addEventListener('click', saveCsv);
 
+if (IS_CLOUD_MODE) {
+  setModeBanner('live-waiting', 'Cloud Mode (Supabase) — connecting to strain_readings');
+  $('rate').textContent = CLOUD_POLL_MS + ' ms (Cloud)';
+  $('i2c').textContent = '0x48 (Cloud)';
+}
 drawChart();
 pollTick();
-setInterval(pollTick, POLL_MS);
+setInterval(pollTick, ACTIVE_POLL_MS);
 </script>
 </body>
 </html>

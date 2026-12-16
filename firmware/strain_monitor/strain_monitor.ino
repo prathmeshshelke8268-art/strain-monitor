@@ -30,6 +30,8 @@
 #include <ESP8266WiFi.h>
 #include <ESP8266WebServer.h>
 #include <ESP8266mDNS.h>
+#include <ESP8266HTTPClient.h>
+#include <WiFiClientSecure.h>
 #include <Wire.h>
 #include <Adafruit_ADS1X15.h>
 #include <ArduinoJson.h>
@@ -49,7 +51,10 @@ constexpr uint8_t ADS1115_I2C_ADDR = 0x48;
 
 constexpr uint32_t I2C_PROBE_INTERVAL_MS = 2000;
 constexpr uint32_t WIFI_RETRY_INTERVAL_MS = 10000;
+constexpr uint32_t CLOUD_SYNC_INTERVAL_MS = 1500;
+constexpr uint16_t HTTP_CLIENT_TIMEOUT_MS = 2500;
 constexpr uint16_t DASHBOARD_POLL_MS = 500;
+constexpr char DEVICE_ID[] = "esp8266-strain-01";
 
 // Safety & verification gates: must stay false until hardware & calibration are verified.
 constexpr bool SENSOR_PATH_VERIFIED = false;
@@ -83,6 +88,7 @@ bool mdnsStarted = false;
 double tareOffsetMicrostrain = 0.0;
 uint32_t lastI2cProbeMs = 0;
 uint32_t lastWifiCheckMs = 0;
+uint32_t lastCloudSyncMs = 0;
 bool lastWifiConnected = false;
 
 // -----------------------------------------------------------------------------
@@ -393,6 +399,128 @@ void maintainWifiConnection(uint32_t nowMs) {
     WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   }
 }
+// -----------------------------------------------------------------------------
+// 7. Cloud Sync (Supabase REST API — Non-Blocking Timer)
+// -----------------------------------------------------------------------------
+void postCloudReading(WiFiClientSecure& client, const StrainSample& sample) {
+#if ARDUINOJSON_VERSION_MAJOR >= 7
+  JsonDocument doc;
+#else
+  StaticJsonDocument<384> doc;
+#endif
+
+  doc["device_id"] = DEVICE_ID;
+  doc["ip_address"] = WiFi.localIP().toString();
+  doc["adc_present"] = isAdcOnline();
+  doc["sensor_valid"] = sample.valid;
+  doc["status_message"] = sample.message ? sample.message : "Unknown";
+
+  if (sample.valid) {
+    doc["raw_adc"] = sample.rawAdc;
+    doc["voltage"] = sample.voltage;
+    doc["strain_microstrain"] = sample.strainMicrostrain;
+  } else {
+    doc["raw_adc"] = nullptr;
+    doc["voltage"] = nullptr;
+    doc["strain_microstrain"] = nullptr;
+  }
+
+  String body;
+  serializeJson(doc, body);
+
+  HTTPClient http;
+  http.setTimeout(HTTP_CLIENT_TIMEOUT_MS);
+  String url = String(SUPABASE_URL) + "/rest/v1/strain_readings";
+  if (http.begin(client, url)) {
+    // Send ONLY apikey (never Authorization: Bearer) for sb_publishable_ keys
+    http.addHeader("apikey", SUPABASE_PUBLISHABLE_KEY);
+    http.addHeader("Content-Type", "application/json");
+    http.addHeader("Prefer", "return=minimal");
+
+    int code = http.POST(body);
+    if (code < 200 || code >= 300) {
+      Serial.printf("[Cloud] POST strain_readings failed (HTTP %d)\n", code);
+    }
+    http.end();
+  } else {
+    Serial.println(F("[Cloud] Unable to begin HTTPS POST strain_readings."));
+  }
+}
+
+void clearCloudTareFlag(WiFiClientSecure& client) {
+  HTTPClient http;
+  http.setTimeout(HTTP_CLIENT_TIMEOUT_MS);
+  String url = String(SUPABASE_URL) + "/rest/v1/device_control?id=eq.1";
+  if (http.begin(client, url)) {
+    http.addHeader("apikey", SUPABASE_PUBLISHABLE_KEY);
+    http.addHeader("Content-Type", "application/json");
+    http.addHeader("Prefer", "return=minimal");
+
+    int code = http.sendRequest("PATCH", "{\"tare_requested\":false}");
+    if (code < 200 || code >= 300) {
+      Serial.printf("[Cloud] PATCH device_control failed (HTTP %d)\n", code);
+    }
+    http.end();
+  }
+}
+
+void pollCloudTareControl(WiFiClientSecure& client) {
+  HTTPClient http;
+  http.setTimeout(HTTP_CLIENT_TIMEOUT_MS);
+  String url = String(SUPABASE_URL) + "/rest/v1/device_control?id=eq.1&select=tare_requested";
+  if (!http.begin(client, url)) {
+    return;
+  }
+
+  http.addHeader("apikey", SUPABASE_PUBLISHABLE_KEY);
+  int code = http.GET();
+  if (code >= 200 && code < 300) {
+    String resp = http.getString();
+    http.end();
+
+#if ARDUINOJSON_VERSION_MAJOR >= 7
+    JsonDocument ctrlDoc;
+#else
+    StaticJsonDocument<192> ctrlDoc;
+#endif
+    DeserializationError err = deserializeJson(ctrlDoc, resp);
+    if (!err) {
+      JsonArray arr = ctrlDoc.as<JsonArray>();
+      if (!arr.isNull() && arr.size() > 0 && arr[0]["tare_requested"] == true) {
+        const char* tareMsg = nullptr;
+        bool tareOk = performHardwareTare(tareMsg);
+        Serial.printf("[Cloud] Remote tare_requested=true -> %s (%s)\n",
+                      tareOk ? "OK" : "REJECTED",
+                      tareMsg ? tareMsg : "");
+        clearCloudTareFlag(client);
+      }
+    }
+  } else {
+    http.end();
+  }
+}
+
+void syncCloudSupabase(uint32_t nowMs) {
+  if (WiFi.status() != WL_CONNECTED) return;
+  if (strlen(SUPABASE_URL) == 0 || strlen(SUPABASE_PUBLISHABLE_KEY) == 0) return;
+  if (nowMs - lastCloudSyncMs < CLOUD_SYNC_INTERVAL_MS) return;
+
+  lastCloudSyncMs = nowMs;
+
+  WiFiClientSecure client;
+  client.setInsecure();
+  client.setTimeout(HTTP_CLIENT_TIMEOUT_MS);
+
+  StrainSample sample = acquireStrainSample();
+  postCloudReading(client, sample);
+
+  // Service local clients between HTTPS requests so local UI stays responsive
+  if (httpServerStarted) {
+    server.handleClient();
+  }
+
+  pollCloudTareControl(client);
+}
 }  // namespace
 
 void setup() {
@@ -433,4 +561,5 @@ void loop() {
   }
 
   maintainWifiConnection(now);
+  syncCloudSupabase(now);
 }
