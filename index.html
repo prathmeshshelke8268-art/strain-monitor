@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Strain Monitor | IoT Dashboard</title>
+<style>
+:root{--bg:#061426;--panel:#0b1e33;--panel2:#102740;--border:#244563;--text:#f3f7ff;--muted:#a9bdd2;--green:#16e6a5;--cyan:#19d7dc;--red:#ff7185;--blue:#2b9fdf}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(ellipse at 50% 0%,#123a59 0%,var(--bg) 55%);color:var(--text);font-family:Arial,Helvetica,sans-serif;padding:24px}
+.wrap{max-width:1180px;margin:auto}
+header{display:flex;align-items:center;justify-content:space-between;gap:18px;margin:0 0 22px}
+.brand{display:flex;align-items:center;gap:18px}
+.logo{width:82px;height:82px;border:2px solid var(--green);border-radius:22px;display:grid;place-items:center;color:var(--green);font-size:38px}
+h1{font-size:clamp(22px,3vw,38px);letter-spacing:1.5px;margin:0 0 7px}
+.subtitle{font-size:clamp(13px,2vw,20px);color:var(--muted);letter-spacing:1px}
+.pill{border:1px solid var(--red);color:var(--red);border-radius:30px;padding:11px 20px;font-weight:bold;white-space:nowrap}
+.pill.online{border-color:var(--green);color:var(--green)}
+.panel,.tile{background:linear-gradient(145deg,rgba(14,35,58,.97),rgba(7,24,42,.97));border:1px solid var(--border);border-radius:24px;box-shadow:0 10px 30px #0003}
+.panel{padding:22px;margin-bottom:14px}
+.section-title{text-align:center;color:#c9d8e9;letter-spacing:5px;font-size:19px;font-weight:bold;margin:0 0 8px}
+.gauge-area{max-width:720px;margin:auto;text-align:center}
+.gauge{width:min(100%,540px);height:auto;display:block;margin:0 auto}
+.value{font-size:clamp(42px,7vw,66px);font-weight:700;fill:var(--text)}
+.unit{font-size:32px;font-weight:bold;fill:var(--green)}
+.gauge-label{font-size:20px;fill:var(--muted)}
+.range-row{display:flex;justify-content:space-between;color:#d0ddec;font-size:18px;margin:0 3% 10px}
+.rangebar{height:14px;border-radius:20px;background:#294967;overflow:hidden;margin:0 2% 22px}
+.rangefill{height:100%;width:50%;background:linear-gradient(90deg,var(--cyan),var(--green));border-radius:20px;transition:width .2s}
+.actions{display:flex;gap:18px;justify-content:center;flex-wrap:wrap}
+button{border:1px solid var(--border);border-radius:18px;padding:15px 25px;background:#132c45;color:white;font-size:18px;font-weight:bold;cursor:pointer;min-width:190px}
+button.primary{background:linear-gradient(90deg,#12d99d,#1ce8b1);color:#03251e;border:0}
+button:hover{filter:brightness(1.12)}
+.tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-bottom:14px}
+.tile{padding:18px 22px;display:flex;align-items:center;gap:18px;min-height:105px}
+.tile-icon{width:56px;height:56px;border-radius:18px;background:#07384a;color:var(--cyan);display:grid;place-items:center;font-size:29px;flex-shrink:0}
+.tile-label{font-size:15px;color:var(--muted);margin-bottom:6px}
+.tile-value{font-size:25px;font-weight:bold}
+.small{font-size:14px;color:var(--muted);margin-top:4px}
+.graph-head{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px}
+.graph-head h2,.info h2{font-size:23px;margin:0;letter-spacing:.5px}
+.waiting{border:1px solid var(--blue);color:#38c7ff;padding:9px 14px;border-radius:25px;font-size:14px}
+canvas{width:100%;height:270px;display:block}
+.info h2{margin-bottom:12px}
+.info-row{display:flex;justify-content:space-between;gap:20px;padding:13px 4px;border-bottom:1px solid #28445d;font-size:17px}
+.info-row:last-child{border:0}
+.info-row span:first-child{color:#d8e4f1}
+.info-row strong{font-weight:500;text-align:right}
+.good{color:var(--green)!important}.bad{color:var(--red)!important}
+.footer{color:#7892aa;text-align:center;font-size:12px;padding:14px}
+@media(max-width:680px){body{padding:14px}.tiles{grid-template-columns:1fr}.panel{padding:16px}.logo{width:60px;height:60px}.pill{padding:8px 12px;font-size:13px}.info-row{font-size:14px}.graph-head h2{font-size:17px}button{flex:1;min-width:130px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+ <div class="brand"><div class="logo">⇆</div><div><h1>STRAIN MONITOR</h1><div class="subtitle">IoT-BASED STRAIN GAUGE METER</div></div></div>
+ <div id="topStatus" class="pill">● OFFLINE</div>
+</header>
+
+<section class="panel">
+ <div class="section-title">LIVE MEASUREMENT</div>
+ <div class="gauge-area">
+  <svg class="gauge" viewBox="0 0 540 310" role="img" aria-label="Strain gauge">
+   <path d="M90 260 A190 190 0 0 1 450 260" fill="none" stroke="#294967" stroke-width="18" stroke-linecap="round"/>
+   <path id="gaugeArc" d="M90 260 A190 190 0 0 1 270 70" fill="none" stroke="#16e6a5" stroke-width="18" stroke-linecap="round" stroke-dasharray="0 1000"/>
+   <text id="strainValue" x="270" y="174" text-anchor="middle" class="value">0.000</text>
+   <text x="270" y="220" text-anchor="middle" class="unit">με</text>
+   <text x="270" y="258" text-anchor="middle" class="gauge-label">Microstrain</text>
+  </svg>
+  <div class="range-row"><span>−2000 με</span><span>STRAIN RANGE</span><span>+2000 με</span></div>
+  <div class="rangebar"><div id="rangeFill" class="rangefill"></div></div>
+ </div>
+ <div class="actions">
+  <button class="primary" id="tareBtn">⟳ &nbsp; ZERO / TARE</button>
+  <button id="refreshBtn">⟳ &nbsp; REFRESH</button>
+  <button id="saveBtn">⇩ &nbsp; SAVE CSV</button>
+ </div>
+</section>
+
+<div class="tiles">
+ <div class="tile"><div class="tile-icon">▦</div><div><div class="tile-label">ADC READING</div><div class="tile-value" id="adc">--</div><div class="small">ADS1115 · Counts</div></div></div>
+ <div class="tile"><div class="tile-icon">ϟ</div><div><div class="tile-label">INPUT VOLTAGE</div><div class="tile-value" id="voltage">-- V</div><div class="small">Signal (Differential)</div></div></div>
+ <div class="tile"><div class="tile-icon">⌁</div><div><div class="tile-label">CONTROLLER</div><div class="tile-value bad" id="controller">Offline</div><div class="small">ESP8266 NodeMCU</div></div></div>
+ <div class="tile"><div class="tile-icon">▱</div><div><div class="tile-label">ADC MODULE</div><div class="tile-value bad" id="adcStatus">Offline</div><div class="small">ADS1115 · I²C</div></div></div>
+</div>
+
+<section class="panel">
+ <div class="graph-head"><h2>⌁ &nbsp; REAL-TIME STRAIN GRAPH</h2><span id="graphStatus" class="waiting">Waiting for data</span></div>
+ <canvas id="chart" width="1100" height="300"></canvas>
+</section>
+
+<section class="panel info">
+ <h2>⚙ &nbsp; SYSTEM INFORMATION</h2>
+ <div class="info-row"><span>⌁ &nbsp; Wi-Fi Status</span><strong id="wifi">Disconnected</strong></div>
+ <div class="info-row"><span>↔ &nbsp; I²C Address</span><strong id="i2c">0x48 (Expected)</strong></div>
+ <div class="info-row"><span>⟳ &nbsp; Refresh Rate</span><strong id="rate">--</strong></div>
+ <div class="info-row"><span>◷ &nbsp; Last Update</span><strong id="lastUpdate">--</strong></div>
+</section>
+<div class="footer">Strain Monitor · ESP8266 + ADS1115 · Data is read from your local controller</div>
+</div>
+
+<script>
+/*
+ ESP8266 endpoint contract expected by this page:
+ GET  /data  -> {"strain":12.34,"adc":1234,"voltage":0.123,
+                 "wifi":true,"ads1115":true,"i2c":"0x48"}
+ POST /tare  -> zero/tare the sensor and return {"ok":true}
+ If your ESP8266 sketch uses different URLs or JSON keys, edit these below.
+*/
+const DATA_URL='/data', TARE_URL='/tare';
+const POLL_MS=500;
+const points=[];
+const maxPoints=120;
+let lastSuccess=0;
+const $=id=>document.getElementById(id);
+function setStatus(online){
+ const el=$('topStatus');el.textContent=online?'● ONLINE':'● OFFLINE';
+ el.classList.toggle('online',online);
+}
+function updateGauge(v){
+ const clamped=Math.max(-2000,Math.min(2000,Number(v)||0));
+ $('strainValue').textContent=(Number(v)||0).toFixed(3);
+ $('rangeFill').style.width=((clamped+2000)/4000*100)+'%';
+ const circumference=2*Math.PI*190*(270/360);
+ const progress=(clamped+2000)/4000;
+ $('gaugeArc').style.strokeDasharray=(circumference*progress)+' 1000';
+}
+async function readData(){
+ try{
+  const response=await fetch(DATA_URL,{cache:'no-store'});
+  if(!response.ok)throw new Error('HTTP '+response.status);
+  const d=await response.json();
+  if(typeof d.strain!=='number')throw new Error('Missing numeric strain field');
+  lastSuccess=Date.now();setStatus(true);
+  updateGauge(d.strain);
+  $('adc').textContent=d.adc??'--';
+  $('voltage').textContent=(d.voltage===undefined?'--':Number(d.voltage).toFixed(4))+' V';
+  $('controller').textContent='Online';$('controller').className='tile-value good';
+  $('adcStatus').textContent=d.ads1115===false?'Offline':'Online';
+  $('adcStatus').className='tile-value '+(d.ads1115===false?'bad':'good');
+  $('wifi').textContent=d.wifi===false?'Disconnected':'Connected';
+  $('wifi').className=d.wifi===false?'bad':'good';
+  $('i2c').textContent=d.i2c??'0x48';
+  $('rate').textContent=d.refreshRate?d.refreshRate+' ms':POLL_MS+' ms';
+  $('lastUpdate').textContent=new Date().toLocaleTimeString();
+  $('graphStatus').textContent='Receiving data';
+  $('graphStatus').style.color='var(--green)';
+  points.push({t:Date.now(),v:Number(d.strain)});if(points.length>maxPoints)points.shift();
+  drawChart();
+ }catch(e){
+  if(Date.now()-lastSuccess>1500){setStatus(false);$('controller').textContent='Offline';$('controller').className='tile-value bad';$('wifi').textContent='Disconnected';$('wifi').className='bad';$('graphStatus').textContent='Waiting for data';$('graphStatus').style.color='';}
+ }
+}
+async function tare(){
+ try{
+  const r=await fetch(TARE_URL,{method:'POST'});
+  if(!r.ok)throw new Error('Tare endpoint error');
+  await readData();$('tareBtn').textContent='✓  ZERO SET';
+  setTimeout(()=>$('tareBtn').textContent='⟳  ZERO / TARE',1300);
+ }catch(e){alert('Tare command failed. Check that the ESP8266 sketch provides POST /tare.');}
+}
+function drawChart(){
+ const c=$('chart'),ctx=c.getContext('2d'),w=c.width,h=c.height;
+ ctx.clearRect(0,0,w,h);
+ const left=65,right=18,top=18,bottom=42,pw=w-left-right,ph=h-top-bottom;
+ ctx.font='16px Arial';ctx.lineWidth=1;ctx.strokeStyle='#38536b';ctx.fillStyle='#c4d4e4';
+ for(let i=0;i<=4;i++){
+  const y=top+ph*i/4;ctx.beginPath();ctx.setLineDash([5,6]);ctx.moveTo(left,y);ctx.lineTo(w-right,y);ctx.stroke();ctx.setLineDash([]);
+  ctx.textAlign='right';ctx.fillText(String(2000-i*1000),left-12,y+5);
+ }
+ ctx.beginPath();ctx.strokeStyle='#e1eaf4';ctx.lineWidth=2;ctx.moveTo(left,top);ctx.lineTo(left,top+ph);ctx.lineTo(w-right,top+ph);ctx.stroke();
+ ctx.textAlign='center';for(let i=0;i<=6;i++)ctx.fillText(String(i*10),left+pw*i/6,h-14);
+ ctx.fillStyle='#a9bdd2';ctx.fillText('Time (s)',left+pw/2,h-2);
+ if(points.length<1){ctx.font='bold 26px Arial';ctx.fillStyle='#9fb1c4';ctx.fillText('No sensor data',left+pw/2,top+ph/2);return;}
+ const start=points[0].t,end=Math.max(Date.now(),start+1);
+ ctx.beginPath();ctx.strokeStyle='#16e6a5';ctx.lineWidth=3;
+ points.forEach((p,i)=>{const x=left+(p.t-start)/(Math.max(60000,end-start))*pw;const y=top+(2000-Math.max(-2000,Math.min(2000,p.v)))/4000*ph;if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);});
+ ctx.stroke();
+}
+$('tareBtn').addEventListener('click',tare);
+$('refreshBtn').addEventListener('click',readData);
+$('saveBtn').addEventListener('click',()=>{
+ if(!points.length){alert('No readings available to save yet.');return;}
+ const rows=['timestamp,strain_microstrain'];
+ points.forEach(p=>rows.push(new Date(p.t).toISOString()+','+p.v));
+ const blob=new Blob([rows.join('\n')],{type:'text/csv;charset=utf-8;'});
+ const url=URL.createObjectURL(blob),a=document.createElement('a');
+ a.href=url;a.download='strain_readings.csv';a.click();URL.revokeObjectURL(url);
+});
+drawChart();readData();setInterval(readData,POLL_MS);
+</script>
+</body>
+</html>
