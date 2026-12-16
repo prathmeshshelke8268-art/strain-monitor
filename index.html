@@ -291,7 +291,7 @@ const STATUS_URL = '/api/status';
 const DATA_URL = '/api/data';
 const TARE_URL = '/api/tare';
 const SUPABASE_URL = 'https://zngftbfgzalzkivbmcui.supabase.co';
-const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_rog9o8qTAZjZA9qIuN0RYw_7fj4NmtX';
+const SUPABASE_PUBLISHABLE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InpuZ2Z0YmZnemFsemtpdmJtY3VpIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTc0NDA0NjUsImV4cCI6MjExMzAxNjQ2NX0.1o6846PKbj5429uoY67ejcBD-ZFl_QIrcHbkds8zJv0';
 const POLL_MS = 500;
 const CLOUD_POLL_MS = 1000;
 const CLOUD_ONLINE_WINDOW_MS = 6000;
@@ -585,7 +585,10 @@ async function pollCloudHardware(gen) {
     const url = `${SUPABASE_URL}/rest/v1/strain_readings?select=*&order=created_at.desc&limit=1`;
     const res = await fetchWithTimeout(url, {
       cache: 'no-store',
-      headers: { apikey: SUPABASE_PUBLISHABLE_KEY }
+      headers: {
+        apikey: SUPABASE_PUBLISHABLE_KEY,
+        Authorization: 'Bearer ' + SUPABASE_PUBLISHABLE_KEY
+      }
     });
     if (gen !== pollGeneration || demoMode) return;
     if (!res.ok) throw new Error('Supabase HTTP ' + res.status);
@@ -791,6 +794,7 @@ async function performTare() {
         method: 'PATCH',
         headers: {
           apikey: SUPABASE_PUBLISHABLE_KEY,
+          Authorization: 'Bearer ' + SUPABASE_PUBLISHABLE_KEY,
           'Content-Type': 'application/json',
           Prefer: 'return=minimal'
         },

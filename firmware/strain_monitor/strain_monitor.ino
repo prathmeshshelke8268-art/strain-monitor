@@ -432,14 +432,15 @@ void postCloudReading(WiFiClientSecure& client, const StrainSample& sample) {
   http.setTimeout(HTTP_CLIENT_TIMEOUT_MS);
   String url = String(SUPABASE_URL) + "/rest/v1/strain_readings";
   if (http.begin(client, url)) {
-    // Send ONLY apikey (never Authorization: Bearer) for sb_publishable_ keys
     http.addHeader("apikey", SUPABASE_PUBLISHABLE_KEY);
+    http.addHeader("Authorization", String("Bearer ") + SUPABASE_PUBLISHABLE_KEY);
     http.addHeader("Content-Type", "application/json");
     http.addHeader("Prefer", "return=minimal");
 
     int code = http.POST(body);
     if (code < 200 || code >= 300) {
-      Serial.printf("[Cloud] POST strain_readings failed (HTTP %d)\n", code);
+      String errBody = http.getString();
+      Serial.printf("[Cloud] POST strain_readings failed (HTTP %d): %s\n", code, errBody.c_str());
     }
     http.end();
   } else {
@@ -453,12 +454,14 @@ void clearCloudTareFlag(WiFiClientSecure& client) {
   String url = String(SUPABASE_URL) + "/rest/v1/device_control?id=eq.1";
   if (http.begin(client, url)) {
     http.addHeader("apikey", SUPABASE_PUBLISHABLE_KEY);
+    http.addHeader("Authorization", String("Bearer ") + SUPABASE_PUBLISHABLE_KEY);
     http.addHeader("Content-Type", "application/json");
     http.addHeader("Prefer", "return=minimal");
 
     int code = http.sendRequest("PATCH", "{\"tare_requested\":false}");
     if (code < 200 || code >= 300) {
-      Serial.printf("[Cloud] PATCH device_control failed (HTTP %d)\n", code);
+      String errBody = http.getString();
+      Serial.printf("[Cloud] PATCH device_control failed (HTTP %d): %s\n", code, errBody.c_str());
     }
     http.end();
   }
@@ -473,6 +476,7 @@ void pollCloudTareControl(WiFiClientSecure& client) {
   }
 
   http.addHeader("apikey", SUPABASE_PUBLISHABLE_KEY);
+  http.addHeader("Authorization", String("Bearer ") + SUPABASE_PUBLISHABLE_KEY);
   int code = http.GET();
   if (code >= 200 && code < 300) {
     String resp = http.getString();
